@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>R6 Fortnite 1v1 Replica</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #87CEEB; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #crosshair { position: absolute; top: 50%; left: 50%; width: 14px; height: 14px; border: 2px solid white; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; z-index: 10; }
+        #ui-layer { position: absolute; bottom: 20px; left: 20px; color: white; text-shadow: 2px 2px 5px black; pointer-events: none; }
+        #build-ui { position: absolute; top: 20px; right: 20px; background: rgba(0,0,0,0.6); padding: 10px; border-radius: 8px; color: #00f2ff; display: none; border: 2px solid #00f2ff; }
+        .bar-container { width: 250px; height: 20px; background: rgba(0,0,0,0.5); border: 2px solid white; margin-top: 5px; }
+        #hp-bar { width: 100%; height: 100%; background: #2ecc71; transition: width 0.3s; }
+        #mats { font-size: 24px; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <div id="crosshair"></div>
+    <div id="build-ui">BUILDING MODE: WALL (RT/R2) | RAMP (LT/L2)</div>
+    <div id="ui-layer">
+        <div id="mats">WOOD: <span id="mat-count">500</span></div>
+        <div class="bar-container"><div id="hp-bar"></div></div>
+        <div>HEALTH: <span id="hp-text">100</span></div>
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- SCENE & ENGINE ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // --- WORLD ---
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(500, 500), new THREE.MeshStandardMaterial({ color: 0x3d8c40 }));
+        floor.rotation.x = -Math.PI / 2;
+        scene.add(floor);
+        scene.add(new THREE.AmbientLight(0xffffff, 0.7), new THREE.DirectionalLight(0xffffff, 1.2));
+
+        // --- R6 RIG GENERATOR ---
+        function createR6(color) {
+            const group = new THREE.Group();
+            const mat = new THREE.MeshStandardMaterial({ color });
+            const torso = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.2, 0.5), mat);
+            const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), mat);
+            head.position.y = 0.9;
+            const lA = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.1, 0.35), mat); lA.position.set(-0.65, 0, 0);
+            const rA = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.1, 0.35), mat); rA.position.set(0.65, 0, 0);
+            const lL = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.1, 0.4), mat); lL.position.set(-0.25, -1.1, 0);
+            const rL = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.1, 0.4), mat); rL.position.set(0.25, -1.1, 0);
+            torso.add(head, lA, rA, lL, rL); group.add(torso);
+            return { group, torso, lA, rA, lL, rL, head };
+        }
+
+        const player = createR6(0x2980b9); player.group.position.y = 2.2; scene.add(player.group);
+        const bot = createR6(0xc0392b); bot.group.position.set(10, 2.2, -15); scene.add(bot.group);
+
+        // --- GAME LOGIC VARIABLES ---
+        let hp = 100, mats = 500, isBuilding = false, velocityY = 0;
+        const builds = [];
+        const keys = {};
+
+        // --- INPUTS ---
+        window.addEventListener('keydown', e => { 
+            keys[e.code] = true; 
+            if(e.code === 'KeyQ') toggleBuild();
+            if(e.code === 'Space' && player.group.position.y <= 2.25) velocityY = 0.2;
+        });
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        function toggleBuild() {
+            isBuilding = !isBuilding;
+            document.getElementById('build-ui').style.display = isBuilding ? 'block' : 'none';
+        }
+
+        function spawnBuild(type) {
+            if (mats < 10) return;
+            const mat = new THREE.MeshStandardMaterial({ color: 0x8B4513, transparent: true, opacity: 0.7 });
+            let geo = type === 'wall' ? new THREE.BoxGeometry(4, 4, 0.3) : new THREE.BoxGeometry(4, 0.3, 5);
+            const b = new THREE.Mesh(geo, mat);
+            
+            const offset = new THREE.Vector3(0, type === 'wall' ? 1 : 0, -4).applyQuaternion(player.group.quaternion);
+            b.position.copy(player.group.position).add(offset);
+            b.quaternion.copy(player.group.quaternion);
+            if(type === 'ramp') b.rotation.x -= 0.5;
+            
+            scene.add(b); builds.push(b);
+            mats -= 10; document.getElementById('mat-count').innerText = mats;
+        }
+
+        // --- MAIN LOOP ---
+        function update() {
+            const time = performance.now() * 0.001;
+            const pads = navigator.getGamepads();
+            const gp = pads[0];
+
+            let moveX = 0, moveZ = 0;
+
+            // Controller Mapping (Bluetooth)
+            if (gp) {
+                moveX = gp.axes[0];
+                moveZ = gp.axes[1];
+                if (gp.buttons[3].pressed) toggleBuild(); // Y or Triangle
+                if (gp.buttons[0].pressed && player.group.position.y <= 2.25) velocityY = 0.2; // A or Cross
+                if (isBuilding) {
+                    if (gp.buttons[7].pressed) spawnBuild('wall'); // R2/RT
+                    if (gp.buttons[6].pressed) spawnBuild('ramp'); // L2/LT
+                }
+            }
+
+            // Keyboard Fallback
+            if (keys['KeyW']) moveZ = -1; if (keys['KeyS']) moveZ = 1;
+            if (keys['KeyA']) moveX = -1; if (keys['KeyD']) moveX = 1;
+
+            // Movement & Physics
+            const moveDir = new THREE.Vector3(moveX, 0, moveZ).normalize().multiplyScalar(0.15);
+            player.group.position.add(moveDir);
+            if(moveDir.length() > 0.01) player.group.rotation.y = Math.atan2(moveX, moveZ);
+
+            // Gravity
+            player.group.position.y += velocityY;
+            if(player.group.position.y > 2.2) velocityY -= 0.01;
+            else { player.group.position.y = 2.2; velocityY = 0; }
+
+            // Procedural R6 Animation
+            const isMoving = moveDir.length() > 0.01;
+            const wave = Math.sin(time * 12);
+            if (isMoving) {
+                player.lA.rotation.x = -wave * 0.8; player.rA.rotation.x = wave * 0.8;
+                player.lL.rotation.x = wave * 0.8; player.rL.rotation.x = -wave * 0.8;
+                player.torso.rotation.z = moveX * -0.1; // Forsaken Lean
+            }
+
+            // Bot AI (Basic Stalking)
+            const bDir = new THREE.Vector3().subVectors(player.group.position, bot.group.position).normalize();
+            bot.group.position.x += bDir.x * 0.05;
+            bot.group.position.z += bDir.z * 0.05;
+            bot.group.lookAt(player.group.position);
+            bot.lA.rotation.x = Math.sin(time * 10) * 0.5; // Bot run anim
+
+            // Camera
+            camera.position.lerp(new THREE.Vector3(player.group.position.x, player.group.position.y + 5, player.group.position.z + 10), 0.1);
+            camera.lookAt(player.group.position);
+
+            renderer.render(scene, camera);
+            requestAnimationFrame(update);
+        }
+
+        update();
+    </script>
+</body>
+</html>
